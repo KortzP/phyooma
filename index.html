@@ -1,0 +1,169 @@
+<!doctype html>
+<html lang="pt-BR">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>PHYOOMA · Dispositivos</title>
+<style>
+:root { color-scheme: dark; font-family: system-ui, sans-serif; color: #eef3ff; background: #0d1320; }
+* { box-sizing: border-box; }
+body { margin: 0; }
+header { border-bottom: 1px solid #2b354a; }
+.container { max-width: 960px; margin: auto; padding: 1rem clamp(1rem, 4vw, 2rem); }
+header .container { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
+.brand { letter-spacing: .14em; font-weight: 800; color: #91e7ce; }
+.muted, label { color: #aebbd2; }
+h1 { margin: .4rem 0 1rem; font-size: clamp(2rem, 6vw, 3rem); }
+.filters, .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
+.filters > label { display: grid; gap: .35rem; }
+.filters > label:first-child { flex: 1 1 14rem; }
+input, select, button { font: inherit; border: 1px solid #3b4963; border-radius: .5rem; padding: .55rem .75rem; background: #172237; color: inherit; }
+button { cursor: pointer; }
+button.primary { background: #91e7ce; border-color: #91e7ce; color: #10241d; font-weight: 650; }
+button:disabled { opacity: .55; cursor: default; }
+:focus-visible { outline: 2px solid #91e7ce; outline-offset: 3px; }
+.table { overflow: auto; border: 1px solid #2b354a; border-radius: .75rem; }
+table { width: 100%; border-collapse: collapse; text-align: left; }
+th, td { padding: .75rem 1rem; border-bottom: 1px solid #2b354a; }
+th { background: #172237; color: #cdd7e9; }
+tbody tr:last-child td { border-bottom: 0; }
+td:first-child { font-weight: 650; }
+td:nth-child(2) { font-family: ui-monospace, monospace; }
+.online { color: #91e7ce; }
+.pagination { display: flex; justify-content: space-between; align-items: center; gap: .5rem; margin-top: 1rem; }
+dialog { width: min(33rem, calc(100% - 2rem)); background: #172237; color: inherit; border: 1px solid #3b4963; border-radius: .8rem; padding: 1.5rem; }
+dialog::backdrop { background: #050812b8; }
+dialog h2 { margin-top: 0; }
+</style>
+</head>
+<body>
+<header><div class="container"><span class="brand">PHYOOMA</span><span class="muted">Demonstração local</span></div></header>
+<main class="container">
+<h1>Dispositivos</h1>
+<div class="filters">
+  <label>Buscar por nome ou IP <input type="search" id="search" placeholder="Ex. PC-031 ou 10.77.0.31"></label>
+  <label>Disponibilidade <select id="status">
+    <option value="all">Todos</option><option value="online">Online</option><option value="offline">Offline</option>
+  </select></label>
+</div>
+<p id="count" class="muted" role="status"></p>
+<div class="table">
+  <table aria-label="Dispositivos fictícios">
+    <thead><tr><th scope="col">Dispositivo</th><th scope="col">IP</th><th scope="col">Status</th><th scope="col">Ação</th></tr></thead>
+    <tbody id="devices"></tbody>
+  </table>
+</div>
+<nav class="pagination" aria-label="Páginas de dispositivos">
+  <button type="button" id="prev">Anterior</button>
+  <span id="page" class="muted" aria-live="polite"></span>
+  <button type="button" id="next">Próxima</button>
+</nav>
+<dialog id="session" aria-labelledby="sessionTitle">
+  <h2 id="sessionTitle"></h2>
+  <p id="sessionText" aria-live="polite"></p>
+  <div class="actions">
+    <button type="button" class="primary" id="approve">Simular autorização</button>
+    <button type="button" id="closeSession">Simular recusa</button>
+  </div>
+</dialog>
+</main>
+<script>
+'use strict';
+const devices = Array.from({ length: 1000 }, (_, index) => {
+  const group = Math.floor(index / 254);
+  const subnet = '10.77.' + group;
+  return {
+    name: 'PC-' + String(index + 1).padStart(4, '0'),
+    ip: subnet + '.' + (index % 254 + 1),
+    online: (index + 1) % 5 !== 0
+  };
+});
+const pageSize = 25;
+let currentPage = 0;
+const search = document.querySelector('#search');
+const statusFilter = document.querySelector('#status');
+const deviceRows = document.querySelector('#devices');
+const count = document.querySelector('#count');
+const pageLabel = document.querySelector('#page');
+const prev = document.querySelector('#prev');
+const next = document.querySelector('#next');
+const session = document.querySelector('#session');
+const sessionTitle = document.querySelector('#sessionTitle');
+const sessionText = document.querySelector('#sessionText');
+const approve = document.querySelector('#approve');
+const closeSession = document.querySelector('#closeSession');
+
+function requestSession(device) {
+  sessionTitle.textContent = 'Sessão com ' + device.name;
+  sessionText.textContent = 'Aguardando autorização no dispositivo. Simule a decisão da pessoa que está no outro PC.';
+  approve.hidden = false;
+  closeSession.textContent = 'Simular recusa';
+  session.showModal();
+}
+
+function render() {
+  const query = search.value.trim().toLowerCase();
+  const availability = statusFilter.value;
+  const filtered = devices.filter(device =>
+    (device.name.toLowerCase().includes(query) || device.ip.includes(query)) &&
+    (availability === 'all' || device.online === (availability === 'online'))
+  );
+  const pages = Math.ceil(filtered.length / pageSize);
+  currentPage = Math.min(currentPage, Math.max(0, pages - 1));
+  const first = currentPage * pageSize;
+  count.textContent = filtered.length.toLocaleString('pt-BR') + ' dispositivos fictícios';
+  pageLabel.textContent = pages ? 'Página ' + (currentPage + 1) + ' de ' + pages : 'Nenhum resultado';
+  prev.disabled = currentPage === 0;
+  next.disabled = currentPage + 1 >= pages;
+
+  const fragment = document.createDocumentFragment();
+  for (const device of filtered.slice(first, first + pageSize)) {
+    const row = document.createElement('tr');
+    row.insertCell().textContent = device.name;
+    row.insertCell().textContent = device.ip;
+    const state = row.insertCell();
+    state.textContent = device.online ? 'Online' : 'Offline';
+    state.className = device.online ? 'online' : 'muted';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.textContent = 'Solicitar sessão';
+    button.setAttribute('aria-label', 'Solicitar sessão com ' + device.name);
+    button.disabled = !device.online;
+    button.addEventListener('click', () => requestSession(device));
+    row.insertCell().append(button);
+    fragment.append(row);
+  }
+  if (!pages) {
+    const row = document.createElement('tr');
+    const cell = row.insertCell();
+    cell.colSpan = 4;
+    cell.textContent = 'Nenhum dispositivo corresponde à busca.';
+    fragment.append(row);
+  }
+  deviceRows.replaceChildren(fragment);
+}
+function resetPage() {
+  currentPage = 0;
+  render();
+}
+search.addEventListener('input', resetPage);
+statusFilter.addEventListener('change', resetPage);
+prev.addEventListener('click', () => { currentPage -= 1; render(); });
+next.addEventListener('click', () => { currentPage += 1; render(); });
+approve.addEventListener('click', () => {
+  sessionText.textContent = 'Sessão simulada autorizada. Pressione F11 ou clique em Encerrar sessão.';
+  approve.hidden = true;
+  closeSession.textContent = 'Encerrar sessão';
+  closeSession.focus();
+});
+closeSession.addEventListener('click', () => session.close());
+document.addEventListener('keydown', event => {
+  if (event.key === 'F11' && session.open && approve.hidden) {
+    event.preventDefault();
+    session.close();
+  }
+});
+render();
+</script>
+</body>
+</html>
