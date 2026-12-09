@@ -3,7 +3,9 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>PHYOOMA · Dispositivos</title>
+<meta name="supabase-url" content="https://qsayiakizdwjyvhxkumw.supabase.co">
+<meta name="supabase-publishable-key" content="sb_publishable_yJg6F6vSsyutQYvKXriGZg_v1wY4nUp">
+<title>PHYOOMA</title>
 <style>
 :root { color-scheme: dark; font-family: system-ui, sans-serif; color: #eef3ff; background: #0d1320; }
 * { box-sizing: border-box; }
@@ -13,6 +15,13 @@ header { border-bottom: 1px solid #2b354a; }
 header .container { display: flex; justify-content: space-between; gap: 1rem; align-items: center; }
 .brand { letter-spacing: .14em; font-weight: 800; color: #91e7ce; }
 .muted, label { color: #aebbd2; }
+[hidden] { display: none !important; }
+.account { display: flex; align-items: center; justify-content: end; gap: .75rem; flex-wrap: wrap; }
+#accountEmail { overflow-wrap: anywhere; }
+.login { max-width: 26rem; margin: clamp(2rem, 10vh, 7rem) auto 1rem; }
+#loginForm, #loginForm label { display: grid; gap: .5rem; }
+#loginForm { gap: 1rem; }
+#loginMessage { margin-bottom: 0; }
 h1 { margin: .4rem 0 1rem; font-size: clamp(2rem, 6vw, 3rem); }
 .filters, .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 .filters > label { display: grid; gap: .35rem; }
@@ -37,9 +46,27 @@ dialog h2 { margin-top: 0; }
 </style>
 </head>
 <body>
-<header><div class="container"><span class="brand">PHYOOMA</span><span class="muted">Demonstração local</span></div></header>
-<main class="container">
-<h1>Dispositivos</h1>
+<header><div class="container">
+  <span class="brand">PHYOOMA</span>
+  <span id="demoBadge" class="muted" hidden>Demonstração local</span>
+  <div id="account" class="account" hidden>
+    <span id="accountEmail" class="muted"></span>
+    <button type="button" id="logout">Sair</button>
+  </div>
+</div></header>
+<main class="container login" id="loginView">
+  <h1>Entrar</h1>
+  <form id="loginForm" method="post" hidden>
+    <label>E-mail <input id="loginEmail" type="email" autocomplete="username" required></label>
+    <label>Senha <input id="loginPassword" type="password" autocomplete="current-password" required></label>
+    <button type="submit" class="primary" id="loginButton">Entrar</button>
+  </form>
+  <p id="loginMessage" class="muted" role="status">Verificando sessão…</p>
+  <noscript>Ative o JavaScript para entrar no PHYOOMA.</noscript>
+</main>
+<main class="container" id="panelView" hidden>
+<h1 id="devicesTitle" tabindex="-1">Dispositivos</h1>
+<p id="accountMessage" class="muted" role="status" hidden></p>
 <div class="filters">
   <label>Buscar por nome ou IP <input type="search" id="search" placeholder="Ex. PC-031 ou 10.77.0.31"></label>
   <label>Disponibilidade <select id="status">
@@ -163,7 +190,122 @@ document.addEventListener('keydown', event => {
     session.close();
   }
 });
-render();
+</script>
+<script>
+'use strict';
+const loginView = document.querySelector('#loginView');
+const panelView = document.querySelector('#panelView');
+const loginForm = document.querySelector('#loginForm');
+const loginEmail = document.querySelector('#loginEmail');
+const loginPassword = document.querySelector('#loginPassword');
+const loginButton = document.querySelector('#loginButton');
+const loginMessage = document.querySelector('#loginMessage');
+const account = document.querySelector('#account');
+const accountEmail = document.querySelector('#accountEmail');
+const accountMessage = document.querySelector('#accountMessage');
+const logout = document.querySelector('#logout');
+
+function loadSupabase() {
+  return new Promise((resolve, reject) => {
+    const sdk = document.createElement('script');
+    sdk.src = 'https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js';
+    sdk.integrity = 'sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV';
+    sdk.crossOrigin = 'anonymous';
+    sdk.addEventListener('load', resolve, { once: true });
+    sdk.addEventListener('error', reject, { once: true });
+    document.head.append(sdk);
+  });
+}
+
+async function startAuth() {
+  if (location.protocol === 'file:') {
+    loginView.hidden = true;
+    panelView.hidden = false;
+    document.querySelector('#demoBadge').hidden = false;
+    render();
+    return;
+  }
+
+  const url = document.querySelector('meta[name="supabase-url"]').content;
+  const key = document.querySelector('meta[name="supabase-publishable-key"]').content;
+  if (!/^https:\/\/[a-z0-9-]+\.supabase\.co\/?$/.test(url) ||
+      !/^sb_publishable_[A-Za-z0-9_-]+$/.test(key)) {
+    loginMessage.textContent = 'O login ainda não foi configurado.';
+    return;
+  }
+
+  try {
+    await loadSupabase();
+    const { auth } = window.supabase.createClient(url, key, {
+      auth: { detectSessionInUrl: false }
+    });
+    auth.onAuthStateChange((event, currentSession) => {
+      const signedIn = Boolean(currentSession?.user);
+      const panelWasOpen = !panelView.hidden;
+      loginView.hidden = signedIn;
+      panelView.hidden = !signedIn;
+      account.hidden = !signedIn;
+      accountEmail.textContent = currentSession?.user?.email || '';
+      loginForm.hidden = false;
+      if (event === 'INITIAL_SESSION' || signedIn || panelWasOpen) {
+        loginMessage.textContent = '';
+      }
+      if (signedIn && !panelWasOpen) {
+        loginForm.reset();
+        render();
+        document.querySelector('#devicesTitle').focus();
+      }
+      if (!signedIn && panelWasOpen) {
+        if (session.open) session.close();
+        search.value = '';
+        statusFilter.value = 'all';
+        currentPage = 0;
+        accountMessage.hidden = true;
+        loginEmail.focus();
+      }
+    });
+
+    loginForm.addEventListener('submit', async event => {
+      event.preventDefault();
+      if (loginButton.disabled) return;
+      loginButton.disabled = true;
+      loginMessage.textContent = 'Entrando…';
+      try {
+        const { error } = await auth.signInWithPassword({
+          email: loginEmail.value.trim(),
+          password: loginPassword.value
+        });
+        if (error) {
+          loginMessage.textContent = error.code === 'invalid_credentials'
+            ? 'E-mail ou senha inválidos.'
+            : 'Não foi possível entrar. Confira seu acesso ou tente novamente.';
+        }
+      } catch {
+        loginMessage.textContent = 'Não foi possível conectar ao serviço de login. Tente novamente.';
+      } finally {
+        loginPassword.value = '';
+        loginButton.disabled = false;
+      }
+    });
+
+    logout.addEventListener('click', async () => {
+      logout.disabled = true;
+      accountMessage.hidden = true;
+      try {
+        const { error } = await auth.signOut({ scope: 'local' });
+        if (error) throw error;
+      } catch {
+        accountMessage.textContent = 'Não foi possível sair. Tente novamente.';
+        accountMessage.hidden = false;
+      } finally {
+        logout.disabled = false;
+      }
+    });
+  } catch {
+    loginMessage.textContent = 'O serviço de login não carregou. Recarregue a página para tentar novamente.';
+  }
+}
+startAuth();
 </script>
 </body>
 </html>
