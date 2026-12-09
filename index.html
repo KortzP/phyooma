@@ -22,6 +22,9 @@ header .container { display: flex; justify-content: space-between; gap: 1rem; al
 #loginForm, #loginForm label { display: grid; gap: .5rem; }
 #loginForm { gap: 1rem; }
 #loginMessage { margin-bottom: 0; }
+.registration { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
+.registration label { display: grid; gap: .35rem; flex: 1 1 12rem; }
+.inventory-search { display: grid; gap: .35rem; max-width: 28rem; }
 h1 { margin: .4rem 0 1rem; font-size: clamp(2rem, 6vw, 3rem); }
 .filters, .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 .filters > label { display: grid; gap: .35rem; }
@@ -67,6 +70,28 @@ dialog h2 { margin-top: 0; }
 <main class="container" id="panelView" hidden>
 <h1 id="devicesTitle" tabindex="-1">Dispositivos</h1>
 <p id="accountMessage" class="muted" role="status" hidden></p>
+<section id="inventory" aria-label="Inventário" hidden>
+  <form id="deviceForm" method="post" class="registration">
+    <label>Nome do computador <input id="deviceName" required maxlength="80" autocomplete="off"></label>
+    <label>IP (opcional) <input id="deviceIp" maxlength="45" autocomplete="off" spellcheck="false"></label>
+    <button type="submit" class="primary" id="saveDevice">Cadastrar PC</button>
+  </form>
+  <p id="deviceMessage" class="muted" role="status" hidden></p>
+  <label class="inventory-search">Buscar por nome <input type="search" id="inventorySearch" maxlength="80"></label>
+  <p id="inventoryCount" class="muted" role="status"></p>
+  <div class="table">
+    <table aria-label="Computadores cadastrados">
+      <thead><tr><th scope="col">Dispositivo</th><th scope="col">IP informado</th><th scope="col">Cadastro</th><th scope="col">Ação</th></tr></thead>
+      <tbody id="inventoryRows"></tbody>
+    </table>
+  </div>
+  <nav class="pagination" aria-label="Páginas do inventário">
+    <button type="button" id="inventoryPrev" disabled>Anterior</button>
+    <span id="inventoryPage" class="muted" aria-live="polite"></span>
+    <button type="button" id="inventoryNext" disabled>Próxima</button>
+  </nav>
+</section>
+<section id="localDemo" aria-label="Demonstração" hidden>
 <div class="filters">
   <label>Buscar por nome ou IP <input type="search" id="search" placeholder="Ex. PC-031 ou 10.77.0.31"></label>
   <label>Disponibilidade <select id="status">
@@ -93,6 +118,7 @@ dialog h2 { margin-top: 0; }
     <button type="button" id="closeSession">Simular recusa</button>
   </div>
 </dialog>
+</section>
 </main>
 <script>
 'use strict';
@@ -205,6 +231,159 @@ const accountEmail = document.querySelector('#accountEmail');
 const accountMessage = document.querySelector('#accountMessage');
 const logout = document.querySelector('#logout');
 
+function connectInventory(client) {
+  const section = document.querySelector('#inventory');
+  const form = document.querySelector('#deviceForm');
+  const name = document.querySelector('#deviceName');
+  const ip = document.querySelector('#deviceIp');
+  const save = document.querySelector('#saveDevice');
+  const feedback = document.querySelector('#deviceMessage');
+  const filter = document.querySelector('#inventorySearch');
+  const count = document.querySelector('#inventoryCount');
+  const rows = document.querySelector('#inventoryRows');
+  const pageLabel = document.querySelector('#inventoryPage');
+  const previous = document.querySelector('#inventoryPrev');
+  const nextPage = document.querySelector('#inventoryNext');
+  const formatDate = new Intl.DateTimeFormat('pt-BR', { dateStyle: 'short', timeStyle: 'short' });
+  let activeUser = null;
+  let page = 0;
+  let pendingRead;
+  let searchTimer;
+
+  function message(text) {
+    feedback.textContent = text;
+    feedback.hidden = !text;
+  }
+
+  async function listDevices() {
+    if (!activeUser) return;
+    pendingRead?.abort();
+    const request = new AbortController();
+    pendingRead = request;
+    const searchTerm = filter.value.trim().replace(/[\\%_*]/g, '\\$&');
+    const first = page * pageSize;
+    let query = client.from('phyooma_devices')
+      .select('id,name,ip_address,created_at', { count: 'exact' })
+      .order('created_at', { ascending: false })
+      .order('id', { ascending: false })
+      .range(first, first + pageSize - 1)
+      .abortSignal(request.signal);
+    if (searchTerm) query = query.ilike('name', '%' + searchTerm + '%');
+
+    previous.disabled = true;
+    nextPage.disabled = true;
+    count.textContent = 'Carregando dispositivos…';
+    rows.replaceChildren();
+    const { data, error, count: total } = await query;
+    if (request.signal.aborted) return;
+    if (error?.code === 'PGRST103' && page > 0) {
+      page = 0;
+      await listDevices();
+      return;
+    }
+    if (error) {
+      count.textContent = 'Não foi possível carregar o inventário. Recarregue a página para tentar novamente.';
+      pageLabel.textContent = '';
+      return;
+    }
+
+    const pages = Math.ceil(total / pageSize);
+    if (page >= Math.max(1, pages)) {
+      page = Math.max(0, pages - 1);
+      await listDevices();
+      return;
+    }
+
+    count.textContent = total.toLocaleString('pt-BR') + (total === 1 ? ' computador cadastrado' : ' computadores cadastrados');
+    pageLabel.textContent = pages ? 'Página ' + (page + 1) + ' de ' + pages : '';
+    previous.disabled = page === 0;
+    nextPage.disabled = page + 1 >= pages;
+    const fragment = document.createDocumentFragment();
+    for (const device of data) {
+      const row = document.createElement('tr');
+      row.insertCell().textContent = device.name;
+      row.insertCell().textContent = device.ip_address || '—';
+      row.insertCell().textContent = formatDate.format(new Date(device.created_at));
+      const remove = document.createElement('button');
+      remove.type = 'button';
+      remove.textContent = 'Remover';
+      remove.setAttribute('aria-label', 'Remover ' + device.name + ' do inventário');
+      remove.addEventListener('click', async () => {
+        if (!confirm('Remover ' + device.name + ' do inventário?')) return;
+        const owner = activeUser;
+        remove.disabled = true;
+        const { error } = await client.from('phyooma_devices').delete().eq('id', device.id);
+        if (owner !== activeUser) return;
+        if (error) {
+          message('Não foi possível remover o computador.');
+          remove.disabled = false;
+          return;
+        }
+        message('Computador removido.');
+        await listDevices();
+      });
+      row.insertCell().append(remove);
+      fragment.append(row);
+    }
+    rows.replaceChildren(fragment);
+  }
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    const owner = activeUser;
+    const deviceName = name.value.trim();
+    if (!owner || save.disabled) return;
+    if (!deviceName) {
+      message('Digite o nome do computador.');
+      return;
+    }
+    save.disabled = true;
+    message('Cadastrando computador…');
+    const { error } = await client.from('phyooma_devices').insert({
+      name: deviceName,
+      ip_address: ip.value.trim() || null
+    });
+    if (owner !== activeUser) return;
+    save.disabled = false;
+    if (error) {
+      message(error.code === '22P02' || error.code === '23514'
+        ? 'Confira o nome e informe um endereço IPv4 ou IPv6 sem máscara de rede.'
+        : 'Não foi possível cadastrar o computador. Tente novamente.');
+      return;
+    }
+    form.reset();
+    filter.value = '';
+    page = 0;
+    message('Computador cadastrado.');
+    await listDevices();
+  });
+  filter.addEventListener('input', () => {
+    clearTimeout(searchTimer);
+    pendingRead?.abort();
+    previous.disabled = true;
+    nextPage.disabled = true;
+    page = 0;
+    searchTimer = setTimeout(listDevices, 250);
+  });
+  previous.addEventListener('click', () => { page -= 1; listDevices(); });
+  nextPage.addEventListener('click', () => { page += 1; listDevices(); });
+
+  return userId => {
+    if (userId === activeUser) return;
+    activeUser = userId;
+    pendingRead?.abort();
+    clearTimeout(searchTimer);
+    rows.replaceChildren();
+    form.reset();
+    save.disabled = false;
+    filter.value = '';
+    page = 0;
+    message('');
+    section.hidden = !userId;
+    if (userId) listDevices();
+  };
+}
+
 function loadSupabase() {
   return new Promise((resolve, reject) => {
     const sdk = document.createElement('script');
@@ -222,6 +401,7 @@ async function startAuth() {
     loginView.hidden = true;
     panelView.hidden = false;
     document.querySelector('#demoBadge').hidden = false;
+    document.querySelector('#localDemo').hidden = false;
     render();
     return;
   }
@@ -236,9 +416,11 @@ async function startAuth() {
 
   try {
     await loadSupabase();
-    const { auth } = window.supabase.createClient(url, key, {
+    const client = window.supabase.createClient(url, key, {
       auth: { detectSessionInUrl: false }
     });
+    const { auth } = client;
+    const showInventoryFor = connectInventory(client);
     auth.onAuthStateChange((event, currentSession) => {
       const signedIn = Boolean(currentSession?.user);
       const panelWasOpen = !panelView.hidden;
@@ -252,17 +434,15 @@ async function startAuth() {
       }
       if (signedIn && !panelWasOpen) {
         loginForm.reset();
-        render();
         document.querySelector('#devicesTitle').focus();
       }
       if (!signedIn && panelWasOpen) {
-        if (session.open) session.close();
-        search.value = '';
-        statusFilter.value = 'all';
-        currentPage = 0;
         accountMessage.hidden = true;
         loginEmail.focus();
       }
+      // Run API requests after the Supabase auth callback releases its lock.
+      const userId = currentSession?.user?.id || null;
+      setTimeout(() => showInventoryFor(userId), 0);
     });
 
     loginForm.addEventListener('submit', async event => {
