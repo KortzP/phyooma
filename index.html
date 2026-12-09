@@ -25,6 +25,10 @@ header .container { display: flex; justify-content: space-between; gap: 1rem; al
 .registration { display: flex; align-items: end; flex-wrap: wrap; gap: .75rem; margin: 1rem 0; }
 .registration label { display: grid; gap: .35rem; flex: 1 1 12rem; }
 .inventory-search { display: grid; gap: .35rem; max-width: 28rem; }
+.screen-share { margin: 1.5rem 0; padding: 1rem; border: 1px solid #2b354a; border-radius: .75rem; }
+.screen-share label { display: grid; gap: .4rem; margin: .75rem 0; }
+.screen-share textarea { width: 100%; min-height: 4rem; resize: vertical; background: #172237; color: inherit; border: 1px solid #3b4963; border-radius: .5rem; padding: .5rem; }
+.screen-share video { width: 100%; max-height: 65vh; margin-top: .75rem; background: #050812; }
 h1 { margin: .4rem 0 1rem; font-size: clamp(2rem, 6vw, 3rem); }
 .filters, .actions { display: flex; gap: .75rem; flex-wrap: wrap; }
 .filters > label { display: grid; gap: .35rem; }
@@ -70,6 +74,25 @@ dialog h2 { margin-top: 0; }
 <main class="container" id="panelView" hidden>
 <h1 id="devicesTitle" tabindex="-1">Dispositivos</h1>
 <p id="accountMessage" class="muted" role="status" hidden></p>
+<section id="screenShare" class="screen-share" aria-labelledby="screenTitle" hidden>
+  <h2 id="screenTitle">Compartilhamento de tela</h2>
+  <p>Abra o PHYOOMA nos dois PCs. No PC que vai mostrar a tela, escolha o que compartilhar e envie o código à pessoa que vai assistir.</p>
+  <div class="actions">
+    <button type="button" class="primary" id="startShare">Escolher tela para compartilhar</button>
+    <button type="button" id="showWatch">Assistir a uma tela</button>
+    <button type="button" id="stopShare" hidden>Encerrar sessão</button>
+  </div>
+  <p id="screenStatus" class="muted" role="status" hidden></p>
+  <div id="screenInput" hidden>
+    <label><span id="screenInputLabel">Código recebido</span><textarea id="receivedCode" rows="2" maxlength="25000" spellcheck="false" autocomplete="off"></textarea></label>
+    <button type="button" id="applyScreenCode">Conectar</button>
+  </div>
+  <div id="screenOutput" hidden>
+    <label><span id="screenOutputLabel">Código para enviar</span><textarea id="outgoingCode" rows="2" readonly></textarea></label>
+    <button type="button" id="copyScreenCode">Copiar código</button>
+  </div>
+  <video id="sharedVideo" autoplay playsinline muted hidden></video>
+</section>
 <section id="inventory" aria-label="Inventário" hidden>
   <form id="deviceForm" method="post" class="registration">
     <label>Nome do computador <input id="deviceName" required maxlength="80" autocomplete="off"></label>
@@ -92,6 +115,7 @@ dialog h2 { margin-top: 0; }
   </nav>
 </section>
 <section id="localDemo" aria-label="Demonstração" hidden>
+<p><a href="https://kortzp.github.io/phyooma/" style="color:#91e7ce">Abrir o PHYOOMA online para compartilhar a tela</a></p>
 <div class="filters">
   <label>Buscar por nome ou IP <input type="search" id="search" placeholder="Ex. PC-031 ou 10.77.0.31"></label>
   <label>Disponibilidade <select id="status">
@@ -219,6 +243,228 @@ document.addEventListener('keydown', event => {
 </script>
 <script>
 'use strict';
+const screenShare = document.querySelector('#screenShare');
+const startShare = document.querySelector('#startShare');
+const showWatch = document.querySelector('#showWatch');
+const stopShare = document.querySelector('#stopShare');
+const screenStatus = document.querySelector('#screenStatus');
+const screenInput = document.querySelector('#screenInput');
+const screenOutput = document.querySelector('#screenOutput');
+const receivedCode = document.querySelector('#receivedCode');
+const outgoingCode = document.querySelector('#outgoingCode');
+const applyScreenCode = document.querySelector('#applyScreenCode');
+const sharedVideo = document.querySelector('#sharedVideo');
+const codeLifetime = 5 * 60 * 1000;
+let activeShare;
+
+function screenMessage(text) {
+  screenStatus.textContent = text;
+  screenStatus.hidden = !text;
+}
+
+function endShare(text = '') {
+  const previous = activeShare;
+  activeShare = null;
+  clearTimeout(previous?.expiry);
+  previous?.cancel.abort();
+  previous?.stream?.getTracks().forEach(track => track.stop());
+  previous?.peer?.close();
+  sharedVideo.srcObject = null;
+  sharedVideo.hidden = true;
+  screenInput.hidden = true;
+  screenOutput.hidden = true;
+  receivedCode.value = '';
+  outgoingCode.value = '';
+  applyScreenCode.disabled = false;
+  startShare.hidden = false;
+  showWatch.hidden = false;
+  stopShare.hidden = true;
+  screenMessage(text);
+}
+
+function setScreenAccount(userId) {
+  endShare();
+  screenShare.hidden = !userId;
+  if (!userId) return;
+  const supported = Boolean(window.RTCPeerConnection && window.isSecureContext);
+  showWatch.disabled = !supported;
+  startShare.disabled = !supported || !navigator.mediaDevices?.getDisplayMedia;
+  if (startShare.disabled) {
+    screenMessage(supported
+      ? 'Use um navegador de computador compatível para compartilhar a tela.'
+      : 'Use um navegador compatível em uma página HTTPS.');
+  }
+}
+
+function newShare(role) {
+  const share = { role, cancel: new AbortController() };
+  activeShare = share;
+  startShare.hidden = true;
+  showWatch.hidden = true;
+  stopShare.hidden = false;
+  return share;
+}
+
+function createScreenPeer(share) {
+  const peer = new RTCPeerConnection({
+    iceServers: [{ urls: 'stun:stun.l.google.com:19302' }]
+  });
+  share.peer = peer;
+  peer.addEventListener('connectionstatechange', () => {
+    if (activeShare !== share) return;
+    if (peer.connectionState === 'connected') {
+      clearTimeout(share.expiry);
+      screenInput.hidden = true;
+      screenOutput.hidden = true;
+      receivedCode.value = '';
+      outgoingCode.value = '';
+      screenMessage(share.role === 'presenter' ? 'Sua tela está sendo compartilhada.' : 'Compartilhamento conectado.');
+    }
+    if (peer.connectionState === 'disconnected') screenMessage('Conexão interrompida. Aguardando reconexão…');
+    if (peer.connectionState === 'failed') {
+      endShare('A conexão direta falhou. Tente conectar os dois PCs à mesma rede.');
+    }
+  });
+  return peer;
+}
+
+async function localScreenDescription(peer, signal) {
+  if (peer.iceGatheringState !== 'complete' && !signal.aborted) {
+    await new Promise(resolve => {
+      const finish = () => {
+        clearTimeout(timeout);
+        peer.removeEventListener('icegatheringstatechange', onChange);
+        signal.removeEventListener('abort', finish);
+        resolve();
+      };
+      const onChange = () => { if (peer.iceGatheringState === 'complete') finish(); };
+      const timeout = setTimeout(finish, 8000);
+      peer.addEventListener('icegatheringstatechange', onChange);
+      signal.addEventListener('abort', finish, { once: true });
+    });
+  }
+  return peer.localDescription?.toJSON();
+}
+
+function readScreenCode(type) {
+  try {
+    const { id, createdAt, description } = JSON.parse(receivedCode.value);
+    const direction = type === 'offer' ? 'sendonly' : 'recvonly';
+    if (typeof id !== 'string' || !/^[a-f0-9-]{36}$/.test(id) ||
+        !Number.isFinite(createdAt) || Math.abs(Date.now() - createdAt) > codeLifetime ||
+        description?.type !== type || typeof description.sdp !== 'string' ||
+        (description.sdp.match(/^m=/gm) || []).length !== 1 ||
+        !/^m=video /m.test(description.sdp) ||
+        !new RegExp('^a=' + direction + '\\r?$', 'm').test(description.sdp)) return null;
+    return { id, createdAt, description: { type, sdp: description.sdp } };
+  } catch {
+    return null;
+  }
+}
+
+function publishScreenCode(share, description, label) {
+  document.querySelector('#screenOutputLabel').textContent = label;
+  outgoingCode.value = JSON.stringify({ id: share.id, createdAt: share.createdAt, description });
+  screenOutput.hidden = false;
+  share.expiry = setTimeout(() => {
+    if (activeShare === share && share.peer.connectionState !== 'connected') {
+      endShare('O código expirou. Inicie outra sessão para compartilhar a tela.');
+    }
+  }, Math.max(0, share.createdAt + codeLifetime - Date.now()));
+}
+
+function askForScreenCode(label, buttonText) {
+  document.querySelector('#screenInputLabel').textContent = label;
+  applyScreenCode.textContent = buttonText;
+  screenInput.hidden = false;
+}
+
+startShare.addEventListener('click', async () => {
+  const share = newShare('presenter');
+  screenMessage('Escolha uma tela, janela ou guia na caixa do navegador.');
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+    if (activeShare !== share) {
+      stream.getTracks().forEach(track => track.stop());
+      return;
+    }
+    share.stream = stream;
+    const [track] = stream.getVideoTracks();
+    track.addEventListener('ended', () => {
+      if (activeShare === share) endShare('Compartilhamento encerrado.');
+    }, { once: true });
+    share.id = crypto.randomUUID();
+    share.createdAt = Date.now();
+    const peer = createScreenPeer(share);
+    peer.addTransceiver(track, { direction: 'sendonly', streams: [stream] });
+    await peer.setLocalDescription(await peer.createOffer());
+    const description = await localScreenDescription(peer, share.cancel.signal);
+    if (activeShare !== share) return;
+    publishScreenCode(share, description, 'Envie este código à pessoa que vai assistir');
+    askForScreenCode('Cole o código de resposta que ela enviar', 'Iniciar transmissão');
+    screenMessage('Aguardando o código de resposta.');
+  } catch {
+    if (activeShare === share) endShare('Compartilhamento cancelado ou indisponível.');
+  }
+});
+
+showWatch.addEventListener('click', () => {
+  newShare('viewer');
+  askForScreenCode('Cole o código enviado pelo PC que vai compartilhar', 'Gerar resposta');
+  receivedCode.focus();
+});
+
+applyScreenCode.addEventListener('click', async () => {
+  const share = activeShare;
+  if (!share) return;
+  const viewer = share.role === 'viewer';
+  const code = readScreenCode(viewer ? 'offer' : 'answer');
+  if (!code || (!viewer && (code.id !== share.id || code.createdAt !== share.createdAt))) {
+    screenMessage('O código é inválido, expirou ou pertence a outra sessão.');
+    return;
+  }
+  applyScreenCode.disabled = true;
+  try {
+    if (viewer) {
+      share.id = code.id;
+      share.createdAt = code.createdAt;
+      const peer = createScreenPeer(share);
+      peer.addEventListener('track', ({ track }) => {
+        if (activeShare !== share || track.kind !== 'video') return;
+        sharedVideo.srcObject = new MediaStream([track]);
+        const updateVideo = () => {
+          if (activeShare === share) sharedVideo.hidden = track.muted || track.readyState === 'ended';
+        };
+        for (const event of ['mute', 'unmute', 'ended']) track.addEventListener(event, updateVideo);
+        updateVideo();
+      });
+      await peer.setRemoteDescription(code.description);
+      await peer.setLocalDescription(await peer.createAnswer());
+      const description = await localScreenDescription(peer, share.cancel.signal);
+      if (activeShare !== share) return;
+      publishScreenCode(share, description, 'Devolva este código ao PC que vai compartilhar');
+      screenMessage('Aguardando a pessoa iniciar a transmissão.');
+    } else {
+      await share.peer.setRemoteDescription(code.description);
+      if (activeShare !== share) return;
+      screenMessage('Conectando ao computador que vai assistir…');
+    }
+    screenInput.hidden = true;
+  } catch {
+    if (activeShare === share) endShare('Não foi possível usar esse código. Inicie uma nova sessão.');
+  }
+});
+
+document.querySelector('#copyScreenCode').addEventListener('click', async () => {
+  try {
+    await navigator.clipboard.writeText(outgoingCode.value);
+  } catch {
+    outgoingCode.select();
+  }
+});
+stopShare.addEventListener('click', () => endShare('Sessão encerrada.'));
+window.addEventListener('pagehide', () => endShare());
+
 const loginView = document.querySelector('#loginView');
 const panelView = document.querySelector('#panelView');
 const loginForm = document.querySelector('#loginForm');
@@ -421,6 +667,7 @@ async function startAuth() {
     });
     const { auth } = client;
     const showInventoryFor = connectInventory(client);
+    let screenUser = null;
     auth.onAuthStateChange((event, currentSession) => {
       const signedIn = Boolean(currentSession?.user);
       const panelWasOpen = !panelView.hidden;
@@ -442,6 +689,10 @@ async function startAuth() {
       }
       // Run API requests after the Supabase auth callback releases its lock.
       const userId = currentSession?.user?.id || null;
+      if (userId !== screenUser) {
+        screenUser = userId;
+        setScreenAccount(userId);
+      }
       setTimeout(() => showInventoryFor(userId), 0);
     });
 
